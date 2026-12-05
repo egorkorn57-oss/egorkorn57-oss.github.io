@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Конвертер валют</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 1rem;
+      background: #eef3f2;
+      color: #183132;
+      font: 1rem/1.5 system-ui, sans-serif;
+    }
+
+    main {
+      width: min(100%, 34rem);
+      padding: clamp(1rem, 5vw, 2rem);
+      border: 1px solid #cbd9d6;
+      border-radius: 1rem;
+      background: #fff;
+    }
+
+    h1 {
+      margin: 0 0 1.3rem;
+      font-size: clamp(1.55rem, 4vw, 2rem);
+      line-height: 1.2;
+    }
+
+    .fields {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 1rem;
+    }
+
+    label {
+      display: block;
+      margin-bottom: 0.25rem;
+      font-weight: 600;
+    }
+
+    input, select, button {
+      min-height: 2.7rem;
+      font: inherit;
+      border-radius: 0.4rem;
+    }
+
+    input, select {
+      width: 100%;
+      padding: 0.45rem 0.65rem;
+      border: 1px solid #a5bbb7;
+      background-color: #fff;
+      color: inherit;
+    }
+
+    button {
+      width: 100%;
+      margin: 1rem 0;
+      padding: 0.55rem 1rem;
+      border: 0;
+      background: #185653;
+      color: #fff;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: 0.7;
+      cursor: wait;
+    }
+
+    #result {
+      background: #f2f7f6;
+      font-variant-numeric: tabular-nums;
+    }
+
+    #status {
+      min-height: 1.5em;
+      margin: 0.65rem 0 0;
+      color: #355453;
+    }
+
+    #status.error {
+      color: #9b2727;
+    }
+
+    @media (max-width: 29rem) {
+      .fields {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Конвертер валют</h1>
+    <form id="converter">
+      <div class="fields">
+        <div>
+          <label for="sum">Сума у вибраній валюті</label>
+          <input type="text" name="sum" id="sum" inputmode="decimal" placeholder="0,00" aria-required="true">
+        </div>
+        <div>
+          <label for="currency">Валюта</label>
+          <select name="currency" id="currency">
+            <option value="EUR">EUR — євро</option>
+            <option value="USD">USD — долар США</option>
+            <option value="PLN">PLN — польський злотий</option>
+            <option value="GBP">GBP — фунт стерлінгів</option>
+            <option value="CAD">CAD — канадський долар</option>
+          </select>
+        </div>
+      </div>
+
+      <button type="submit" id="calculate">Конвертувати</button>
+
+      <label for="result">Результат у гривнях (UAH)</label>
+      <input type="text" id="result" placeholder="0,00" readonly>
+      <p id="status" role="status"></p>
+    </form>
+  </main>
+  <script>
+    const form = document.querySelector('#converter');
+    const sumField = document.querySelector('#sum');
+    const currencyField = document.querySelector('#currency');
+    const resultField = document.querySelector('#result');
+    const button = document.querySelector('#calculate');
+    const statusLine = document.querySelector('#status');
+
+    const money = new Intl.NumberFormat('uk-UA', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+    const rateFormat = new Intl.NumberFormat('uk-UA', { maximumFractionDigits: 8 });
+
+    function showStatus(message, error = false) {
+      statusLine.textContent = message;
+      statusLine.classList.toggle('error', error);
+    }
+
+    form.addEventListener('input', () => {
+      resultField.value = '';
+      sumField.removeAttribute('aria-invalid');
+      showStatus('');
+    });
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (button.disabled) return;
+
+      const input = sumField.value.trim();
+      const sum = Number(input.replace(',', '.'));
+      resultField.value = '';
+
+      if (!/^(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(input) || !Number.isFinite(sum)) {
+        const message = input === '' ? 'Введіть суму.' : 'Введіть невід’ємне число, наприклад 12,50.';
+        sumField.setAttribute('aria-invalid', 'true');
+        showStatus(message, true);
+        sumField.focus();
+        return;
+      }
+
+      const code = currencyField.value;
+      const url = new URL('https://bank.gov.ua/NBUStatService/v1/statdirectory/exchangenew');
+      url.searchParams.set('valcode', code);
+      url.searchParams.set('json', '');
+
+      sumField.removeAttribute('aria-invalid');
+      sumField.disabled = currencyField.disabled = button.disabled = true;
+      showStatus('Отримуємо курс НБУ…');
+
+      try {
+        const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+
+        const data = await response.json();
+        const currency = Array.isArray(data) ? data.find((item) => item.cc === code) : undefined;
+        if (!currency || !Number.isFinite(currency.rate) || currency.rate <= 0) {
+          throw new Error('У відповіді НБУ немає курсу для вибраної валюти');
+        }
+
+        const total = currency.rate * sum;
+        if (!Number.isFinite(total)) {
+          showStatus('Сума завелика для розрахунку.', true);
+          return;
+        }
+
+        resultField.value = money.format(total);
+        showStatus('Курс НБУ на ' + currency.exchangedate + ' — 1 ' + code + ' = ' + rateFormat.format(currency.rate) + ' грн.');
+      } catch {
+        showStatus('Не вдалося отримати курс НБУ. Перевірте підключення та спробуйте ще раз.', true);
+      } finally {
+        sumField.disabled = currencyField.disabled = button.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
